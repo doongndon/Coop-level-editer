@@ -87,11 +87,18 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
           merge-multiple: true
           path: release
+
+      # 판 번호만 적힌 작은 파일. 모드가 새 판이 있는지 볼 때 이것만 읽는다.
+      # 확인하자고 모드 파일을 통째로 받게 할 수는 없어서 겉봉을 따로 둔다.
+      - name: Write the version tag
+        run: jq -r .version mod.json > release/version.txt
 
       - name: Publish rolling release
         uses: softprops/action-gh-release@v2
@@ -102,4 +109,6 @@ jobs:
             ${{ github.sha }}
             자동으로 만들어진 최신 빌드입니다. 커밋마다 이 자리를 덮어씁니다.
           prerelease: true
-          files: release/*.geode
+          files: |
+            release/*.geode
+            release/version.txt
