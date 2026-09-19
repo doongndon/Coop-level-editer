@@ -257,9 +257,6 @@ class $modify(CoopMenuLayer, MenuLayer) {
         // 여기까지 왔으면 게임은 다 뜬 것이다.
         g_gameReady = true;
         coop::sweepOldWorkspaces();
-        // 새 판이 나왔는지 여기서 한 번 본다. 모드가 올라오는 시점에 하면
-        // 아직 알림을 띄울 화면이 없다.
-        coop::checkForUpdate();
         return true;
     }
 };

@@ -227,8 +227,6 @@ namespace coop {
     // 새 빌드를 게임 안에서 바로 받아 자기 자리에 덮어쓴다.
     // 파일을 손으로 옮기고 게임을 껐다 켤 일을 없애기 위한 것.
     void updateMod();
-    // 새 판이 있는지 보고, 있으면 알아서 받아둔다. 첫 화면에서 한 번 부른다.
-    void checkForUpdate();
     bool isUpdating();
     std::string modVersion();
     // 빌드할 때 바이너리에 새겨 넣은 버전.

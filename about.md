@@ -50,13 +50,6 @@ should your partner's. If they don't, press **RESYNC**.
 
 Large levels take a moment to arrive - the bar counts down while they do.
 
-## Updates
-
-When a new build is out, the mod fetches it by itself the next time you open
-GD and uses it the time after that - a notice tells you when it is ready. Turn
-**Auto Update** off in the settings if you would rather press **UPDATE** in the
-room window yourself.
-
 ## Server
 
 Rooms run through a small relay server. The default one is free and shared, so

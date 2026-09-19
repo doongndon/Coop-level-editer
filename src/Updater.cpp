@@ -24,11 +24,6 @@ namespace {
     constexpr char const* RELEASE_BASE =
         "https://github.com/doongndon/Coop-level-editer/releases/download/latest/";
 
-    // 릴리스에 같이 올라가는 아주 작은 파일. 안에 "v0.41.0" 한 줄만 있다.
-    // 새 판이 있는지 보려고 20MB짜리 모드를 통째로 받을 수는 없으니,
-    // 겉봉에 적힌 번호만 먼저 읽는 셈이다.
-    constexpr char const* VERSION_FILE = "version.txt";
-
     // 지금 올라가는 릴리스가 어느 이름표로 만들어지는지.
     // 옛 판은 다른 이름표(com.yourname.coopedit)로 깔려 있어서, 받아봐야
     // 자기 파일이 아니라 못 쓴다. 그건 미리 알아채고 손으로 깔라고 말해준다.
@@ -48,16 +43,6 @@ namespace {
     }
 
     std::atomic<bool> g_busy = false;
-    // 한 번 켤 때 한 번만 확인한다.
-    std::atomic<bool> g_checked = false;
-
-    // 받아온 글에서 앞뒤 빈 곳과 줄바꿈을 떼어낸다.
-    std::string trimmed(std::string const& text) {
-        auto first = text.find_first_not_of(" \t\r\n");
-        if (first == std::string::npos) return "";
-        auto last = text.find_last_not_of(" \t\r\n");
-        return text.substr(first, last - first + 1);
-    }
 
     void finish(bool ok, std::string message) {
         Loader::get()->queueInMainThread([ok, message = std::move(message)]() {
@@ -97,8 +82,7 @@ namespace coop {
         return built != "?" && built != modVersion();
     }
 
-    // version 은 받으려는 판 번호. 손으로 누른 경우에는 모를 수 있어 비어 있다.
-    void download(std::string version, bool automatic) {
+    void updateMod() {
         // 두 번 눌러 같은 파일을 동시에 두 번 쓰면 반쯤 쓰인 파일이 남는다.
         if (g_busy.exchange(true)) return;
 
@@ -118,15 +102,11 @@ namespace coop {
         auto url = std::string(RELEASE_BASE) + name;
         auto target = Mod::get()->getPackagePath();
 
-        Notification::create(
-            automatic ? fmt::format("New version {} - downloading...", version)
-                      : std::string("Downloading the newest build..."),
-            NotificationIcon::Loading, 4.f
-        )->show();
+        Notification::create("Downloading the newest build...", NotificationIcon::Loading, 4.f)->show();
 
         // 내려받는 동안 게임이 멈추면 안 되므로 딴 실톳에서 받는다.
         // 여기서는 게임 화면을 절대 건드리지 않는다. 알림은 메인으로 넘겨서 띄운다.
-        std::thread([url, target, version]() {
+        std::thread([url, target]() {
             auto response = web::WebRequest()
                 .followRedirects(true)   // 릴리스 주소는 실제 파일 주소로 한 번 넘어간다
                 .timeout(std::chrono::seconds(180))
@@ -217,71 +197,7 @@ namespace coop {
                 Mod::get()->getBinaryPath().string() + ".old", oldEc
             );
 
-            // 받아만 두고 아직 켜지지는 않았다. 이 번호를 적어두면 다음에 켤 때
-            // 같은 것을 또 받지 않는다. 다시 켜기 전까지는 판 번호가 그대로라
-            // 적어두지 않으면 켤 때마다 계속 새로 받는다.
-            Loader::get()->queueInMainThread([version]() {
-                Mod::get()->setSavedValue<std::string>("staged-version", version);
-            });
-
             finish(true, "Updated! Restart GD to use it");
-        }).detach();
-    }
-
-    void updateMod() {
-        download("", false);
-    }
-
-    // 새 판이 있으면 알아서 받아둔다.
-    //
-    // 첫 화면이 뜰 때 한 번 부른다. 번호가 적힌 작은 파일만 먼저 읽고,
-    // 내 번호와 다를 때만 진짜 파일을 받는다.
-    void checkForUpdate() {
-        if (g_checked.exchange(true)) return;
-        if (!Mod::get()->getSettingValue<bool>("auto-update")) return;
-        if (g_busy) return;
-
-        std::thread([]() {
-            auto response = web::WebRequest()
-                .followRedirects(true)
-                .timeout(std::chrono::seconds(30))
-                .getSync(std::string(RELEASE_BASE) + VERSION_FILE);
-
-            if (!response.ok()) return;
-
-            auto text = response.string();
-            if (!text) return;
-
-            auto latest = trimmed(text.unwrap());
-            // 파일이 없으면 GitHub이 안내 문서를 대신 준다. 판 번호는 짧다.
-            if (latest.empty() || latest.size() > 24) return;
-
-            Loader::get()->queueInMainThread([latest]() {
-                auto mod = Mod::get();
-                if (latest == modVersion()) {
-                    mod->setSavedValue<std::string>("staged-version", "");
-                    return;
-                }
-
-                // 이미 받아뒀는데 아직 게임을 다시 켜지 않은 경우.
-                if (mod->getSavedValue<std::string>("staged-version") == latest) {
-                    Notification::create(
-                        fmt::format("{} is ready - restart GD", latest),
-                        NotificationIcon::Info, 5.f
-                    )->show();
-                    return;
-                }
-
-                if (mod->getID() != MOD_ID) {
-                    Notification::create(
-                        fmt::format("New version {} - install it by hand", latest),
-                        NotificationIcon::Info, 6.f
-                    )->show();
-                    return;
-                }
-
-                download(latest, true);
-            });
         }).detach();
     }
 

@@ -1125,9 +1125,19 @@ class $modify(CoopLevelEditorLayer, LevelEditorLayer) {
     }
 
     void removeObject(GameObject* object, bool noUndo) {
-        if (!coop::isApplyingRemote() && object) {
-            g_present.erase(object);
+        // 누가 지웠든 목록에서는 반드시 빼야 한다.
+        //
+        // 예전에는 상대가 시킨 삭제일 때 이 줄을 건너뛰었다. 그러면 이미
+        // 없어진 물체가 목록에 남고, 우리는 그 목록만 보고 "아직 레벨에
+        // 있다"고 믿는다. 그 사라진 자리를 다시 만지는 순간 무슨 일이
+        // 일어날지 알 수 없다. 특히 텔레포트 포탈은 짝을 끊어주려고 그
+        // 자리에 값을 써 넣기까지 한다.
+        //
+        // 이사 간 집 주소를 수첩에 그대로 두고, 그 집에 들어가 가구를
+        // 옮기는 셈이다. 남이 이미 살고 있을 수도 있다.
+        if (object) g_present.erase(object);
 
+        if (!coop::isApplyingRemote() && object) {
             if (auto it = g_uidByLocalId.find(object->m_uniqueID); it != g_uidByLocalId.end()) {
                 auto uid = it->second;
                 forget(uid);
