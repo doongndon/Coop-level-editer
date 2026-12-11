@@ -21,8 +21,8 @@ The button shows a small dot: green when your partner is with you, yellow while
 you wait or load, grey when you are not in a room, red when offline. A red
 number means unread chat.
 
-- **Chat** - type to each other. English letters only: the game font has no
-  other alphabet.
+- **Chat** - type to each other. Korean and other scripts work too: the chat
+  window draws with your device's own font.
 - **Go to Partner** - jump your view to where your partner is looking.
 - **Resync** - pull the room's level again if the two of you have drifted
   apart.

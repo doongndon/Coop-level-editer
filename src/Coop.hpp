@@ -217,7 +217,7 @@ namespace coop {
 
     // --- 채팅 (Chat.cpp) ---
     //
-    // GD 기본 글꼴에는 한글 글자가 없다. 그래서 그릴 수 있는 글자만 보낸다.
+    // 한글도 주고받는다. GD 글꼴에는 한글이 없어서 채팅 창은 기기 글꼴로 그린다.
     void sendChat(std::string const& text);
     void addChatLine(std::string const& who, std::string const& text);
     void clearChat();

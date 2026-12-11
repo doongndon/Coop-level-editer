@@ -5,6 +5,7 @@
 #include <Geode/ui/Notification.hpp>
 
 #include <algorithm>
+#include <vector>
 
 using namespace geode::prelude;
 
@@ -564,6 +565,36 @@ CoopLoadingPopup* CoopLoadingPopup::create() {
 
 // --- 채팅 창 ---
 
+namespace {
+    constexpr float LOG_WIDTH = 286.f;
+    constexpr float LOG_HEIGHT = 128.f;
+    constexpr float TYPED_WIDTH = 212.f;
+
+    // 기기에 원래 깔린 글꼴. 둘 다 한글이 들어 있다.
+    char const* systemFont() {
+#ifdef GEODE_IS_WINDOWS
+        return "Malgun Gothic";
+#else
+        return "sans-serif";
+#endif
+    }
+
+    // 빈 글은 그림을 만들다 실패할 수 있어서 공백 하나로 대신한다.
+    char const* orSpace(std::string const& text) {
+        return text.empty() ? " " : text.c_str();
+    }
+
+    // 글자(바이트가 아니라)가 시작하는 자리들. 한글 한 글자는 3바이트라
+    // 바이트로 자르면 반쪽 글자가 생긴다.
+    std::vector<std::size_t> letterStarts(std::string const& text) {
+        std::vector<std::size_t> starts;
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) starts.push_back(i);
+        }
+        return starts;
+    }
+}
+
 bool CoopChatPopup::init() {
     if (!Popup::init(340.f, 250.f)) return false;
 
@@ -572,20 +603,31 @@ bool CoopChatPopup::init() {
     auto panel = darkPanel(310.f, 140.f);
     m_mainLayer->addChildAtPosition(panel, Anchor::Center, ccp(0.f, 12.f));
 
-    // 줄마다 라벨을 따로 둔다. 한 라벨에 줄바꿈을 넣으면 폭 계산 때문에
-    // 아무것도 안 그려지는 일이 있었다.
-    for (int i = 0; i < 8; ++i) {
-        auto line = smallText("", 0.45f);
-        line->setAnchorPoint({ 0.f, 0.5f });
-        m_mainLayer->addChildAtPosition(line, Anchor::TopLeft, ccp(24.f, -52.f - i * 16.f));
-        m_lines[i] = line;
-    }
+    // 여러 줄을 한 라벨에 담는다. 긴 말은 알아서 다음 줄로 넘어간다.
+    m_log = CCLabelTTF::create(" ", systemFont(), 12.f, CCSize(LOG_WIDTH, 0.f), kCCTextAlignmentLeft);
+    m_log->setAnchorPoint({ 0.f, 1.f });
+    m_mainLayer->addChildAtPosition(m_log, Anchor::Center, ccp(-LOG_WIDTH / 2.f, 12.f + LOG_HEIGHT / 2.f + 2.f));
 
-    // GD 글꼴이 그릴 수 있는 글자만 칠 수 있게 한다. 한글은 빈칸으로 나온다.
+    // 글자를 받는 건 Geode 입력칸이 한다. 키보드, 한글 조합, 지우기, 엔터를
+    // 다 챙겨준다. 다만 그 칸은 게임 글꼴로 그려서 한글이 안 보이므로, 칸의
+    // 글자와 커서는 투명하게 하고 그 위에 우리 라벨을 얹는다.
     m_input = TextInput::create(230.f, "Say something", "chatFont.fnt");
-    m_input->setCommonFilter(CommonFilter::Any);
+    m_input->setCommonFilter(CommonFilter::None);
     m_input->setMaxCharCount(100);
+    m_input->setTextColor({ 255, 255, 255, 0 });
+    m_input->setCaretColor({ 0, 0, 0, 0 });
+    m_input->setCallback([this](std::string const&) { this->refreshTyped(); });
+    m_input->setEnterCallback([this](std::string const&) { this->onSend(); });
+    m_input->setFocusCallback([this](TextInput::FocusState state) {
+        m_focused = state == TextInput::FocusState::Focused;
+        this->refreshTyped();
+    });
     m_mainLayer->addChildAtPosition(m_input, Anchor::Bottom, ccp(-36.f, 30.f));
+
+    m_typed = CCLabelTTF::create(" ", systemFont(), 13.f);
+    m_typed->setAnchorPoint({ 0.f, 0.5f });
+    m_mainLayer->addChildAtPosition(m_typed, Anchor::Bottom, ccp(-36.f - TYPED_WIDTH / 2.f, 30.f));
+    m_typed->setZOrder(m_input->getZOrder() + 1);
 
     auto sendMenu = CCMenu::create();
     sendMenu->setContentSize({ 70.f, 30.f });
@@ -596,6 +638,7 @@ bool CoopChatPopup::init() {
     m_mainLayer->addChildAtPosition(sendMenu, Anchor::Bottom, ccp(122.f, 30.f));
 
     coop::setChatOpen(true);
+    this->refreshTyped();
     this->tick(0.f);
     this->schedule(schedule_selector(CoopChatPopup::tick), 0.5f);
     return true;
@@ -611,15 +654,47 @@ void CoopChatPopup::tick(float) {
 
     std::string signature;
     for (auto const& line : lines) signature += line + "\n";
-    if (signature == m_shown) return;
+    if (signature == m_shown && !m_shown.empty()) return;
     m_shown = signature;
 
-    for (int i = 0; i < 8; ++i) {
-        auto index = static_cast<std::size_t>(i);
-        m_lines[i]->setString(index < lines.size() ? lines[index].c_str() : "");
-        m_lines[i]->limitLabelWidth(290.f, 0.45f, 0.25f);
+    if (lines.empty()) {
+        m_log->setString("No messages yet");
+        m_log->setColor({ 170, 170, 170 });
+        return;
     }
-    if (lines.empty()) m_lines[0]->setString("No messages yet");
+    m_log->setColor({ 255, 255, 255 });
+
+    // 판에 다 안 들어가면 오래된 줄부터 뺀다. 줄이 몇 번 꺾일지는 그려봐야 안다.
+    for (std::size_t from = 0; from < lines.size(); ++from) {
+        std::string text;
+        for (auto i = from; i < lines.size(); ++i) {
+            if (!text.empty()) text += '\n';
+            text += lines[i];
+        }
+        m_log->setString(text.c_str());
+        if (m_log->getContentSize().height <= LOG_HEIGHT) break;
+    }
+}
+
+void CoopChatPopup::refreshTyped() {
+    auto text = std::string(m_input->getString());
+    if (m_focused) text += '|';
+
+    m_typed->setString(orSpace(text));
+    auto width = m_typed->getContentSize().width;
+    if (width <= TYPED_WIDTH || text.empty()) return;
+
+    // 칸보다 길면 끝부분만 보인다. 지금 치는 곳이 늘 보이도록.
+    // 한 글자씩 빼며 다시 그리면 느리니, 비율로 어림잡아 자르고 몇 번만 다듬는다.
+    auto starts = letterStarts(text);
+    auto keep = static_cast<std::size_t>(starts.size() * (TYPED_WIDTH / width) * 0.95f);
+    for (int round = 0; round < 6 && keep > 0; ++round) {
+        keep = std::min(keep, starts.size());
+        auto tail = text.substr(starts[starts.size() - keep]);
+        m_typed->setString(tail.c_str());
+        if (m_typed->getContentSize().width <= TYPED_WIDTH) return;
+        keep = keep * 9 / 10;
+    }
 }
 
 void CoopChatPopup::onSend() {
@@ -628,6 +703,7 @@ void CoopChatPopup::onSend() {
 
     coop::sendChat(text);
     m_input->setString("");
+    this->refreshTyped();
 }
 
 CoopChatPopup* CoopChatPopup::create() {

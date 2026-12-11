@@ -89,16 +89,23 @@ public:
     static void refresh();
 };
 
-// 방 안에서 짧게 주고받는 말.
+// 방 안에서 짧게 주고받는 말. 한글도 된다.
+//
+// GD 글꼴에는 한글이 없어서, 채팅 글만은 기기에 깔린 글꼴로 그린다.
+// 입력칸도 글자를 받는 일은 Geode 입력칸이 하고, 보여주는 일은 우리 라벨이 한다.
 class CoopChatPopup : public geode::Popup {
 protected:
     geode::TextInput* m_input = nullptr;
-    cocos2d::CCLabelBMFont* m_lines[8] = {};
+    cocos2d::CCLabelTTF* m_log = nullptr;
+    cocos2d::CCLabelTTF* m_typed = nullptr;
+    bool m_focused = false;
     std::string m_shown;
 
     bool init();
     void tick(float);
     void onSend();
+    // 입력칸에 친 글을 우리 라벨에 옮겨 그린다. 칸보다 길면 끝부분만 보인다.
+    void refreshTyped();
 
 public:
     void onClose(cocos2d::CCObject*) override;
