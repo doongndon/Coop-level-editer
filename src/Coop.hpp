@@ -89,6 +89,13 @@ namespace coop {
 
     // 에디터에 들어왔다. 대응표를 비우고 서버에 현재 상태를 요청한다.
     void enterEditor();
+    // 대응표만 비운다. 방의 내용은 다시 달라고 하지 않는다.
+    void resetSync();
+    // 이 방의 원본 레벨을 내가 들고 있는지.
+    bool isHosting();
+    // 방의 레벨을 통째로 다시 받기 직전에 부른다. 다 받은 뒤, 내 쪽에만 남은
+    // 것을 치운다. 손님일 때만 한다.
+    void beginRoomSnapshot();
 
     // 레벨을 훑어 새로 생긴 것과 달라진 것을 서버로 보낸다. 주기적으로 부른다.
     void reconcile();
@@ -199,7 +206,8 @@ namespace coop {
 
     // 내가 보고 있는 화면 위치를 알린다. 주기적으로 부른다.
     void sendView();
-    void applyPeerView(float x, float y, float zoom);
+    // 상대 화면. cx, cy는 상대 화면 한가운데의 레벨 좌표다. 옛 판은 안 보낸다.
+    void applyPeerView(float x, float y, float zoom, bool hasCenter, float cx, float cy);
     bool hasPeerView();
     // 상대가 보고 있는 자리로 화면을 옮긴다.
     void goToPeerView();
@@ -214,6 +222,8 @@ namespace coop {
     // 창을 닫아둔 사이에 온 줄 수. 에디터 버튼에 숫자로 띄운다.
     int unreadChat();
     void markChatRead();
+    // 채팅 창이 떠 있는 동안은 새 줄을 읽은 것으로 친다.
+    void setChatOpen(bool open);
 
     // 어디가 끊겼는지 한 줄로 보여준다. 화면에서 바로 보려고.
     std::string diagnostics();

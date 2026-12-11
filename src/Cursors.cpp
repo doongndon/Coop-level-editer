@@ -7,14 +7,26 @@
 
 using namespace geode::prelude;
 
-// 상대가 지금 어디를 만지고 있는지 화면에 보여준다.
+// 상대가 지금 어디를 만지고 있는지, 무엇을 잡고 있는지 화면에 보여준다.
 //
 // 커서는 레벨 좌표로 주고받는다. 사람마다 화면 크기와 확대 배율이 다르기 때문에
 // 화면 좌표를 그대로 보내면 엉뚱한 곳에 찍힌다. 레벨 안의 자리로 말해야
 // 서로 같은 곳을 가리킬 수 있다.
+//
+// 그리는 판은 레벨의 오브젝트 판 안에 넣지 않는다.
+//
+// 예전에는 오브젝트 판에 직접 붙였다. 그러면 레벨과 같이 움직여서 편했지만,
+// 그 판은 게임과 다른 에디터 모드들이 "여기 있는 건 전부 오브젝트"라고 믿고
+// 훑는 곳이다. 오브젝트가 아닌 것이 섞여 있으면, 그걸 오브젝트처럼 다루다가
+// 엉뚱한 곳으로 뛰어 게임이 죽는다. 남의 서랍에 내 물건을 넣어두면 그 서랍
+// 주인이 내 물건을 자기 것인 줄 알고 쓰다 다치는 셈이다.
+//
+// 그래서 에디터 위에 우리만 쓰는 투명한 판을 따로 하나 깔고, 매 프레임 레벨
+// 좌표를 화면 좌표로 바꿔 그 위에 그린다.
 namespace {
     struct PeerCursor {
         Ref<CCNode> node;
+        CCPoint levelPos;
         std::chrono::steady_clock::time_point lastSeen;
     };
 
@@ -29,6 +41,25 @@ namespace {
     constexpr auto SEND_INTERVAL = std::chrono::milliseconds(100);
     // 한동안 소식이 없는 커서는 치운다. 상대가 손을 뗐거나 나간 것.
     constexpr auto CURSOR_LIFETIME = std::chrono::seconds(3);
+    // 상대가 한꺼번에 아주 많이 잡으면 테두리를 다 그리느라 느려진다.
+    constexpr std::size_t MAX_OUTLINES = 300;
+
+    // 상대가 잡고 있는 물체들의 uid.
+    std::vector<std::string> g_peerSelection;
+
+    // 상대가 보고 있는 화면. 따라가기 버튼이 쓴다.
+    // 화면 한가운데에 있는 레벨 좌표와 확대 배율이다.
+    CCPoint g_peerCenter = { 0.f, 0.f };
+    bool g_peerHasCenter = false;
+    CCPoint g_peerLayerPos = { 0.f, 0.f };
+    float g_peerZoom = 0.f;
+
+    std::chrono::steady_clock::time_point g_lastView;
+    constexpr auto VIEW_INTERVAL = std::chrono::milliseconds(1000);
+
+    bool cursorsShown() {
+        return Mod::get()->getSettingValue<bool>("show-cursors");
+    }
 
     // 사람마다 다른 색을 준다. 누가 누군지 구분되도록.
     ccColor3B colorFor(std::string const& id) {
@@ -41,70 +72,128 @@ namespace {
         return palette[sum % (sizeof(palette) / sizeof(palette[0]))];
     }
 
-    // 레벨을 얼마나 확대해 보고 있든 커서는 늘 같은 크기로 보이게 한다.
-    //
-    // 커서는 레벨 판 위에 붙어 있어서 레벨과 같이 커지고 작아진다. 그런데
-    // 에디터는 보통 한참 축소해놓고 쓴다. 축소 배율이 0.2쯤이면 반지름 7의
-    // 점이 1.4밖에 안 남아서 사실상 안 보인다. "상대 커서가 안 보인다"는 게
-    // 이것이었을 가능성이 크다. 배율의 역수를 곱해 상쇄한다.
-    //
-    // 지도를 축소해도 "현재 위치" 표시는 작아지지 않는 것과 같다.
-    float counterScale(CCNode* layer) {
-        if (!layer) return 1.f;
-        auto scale = layer->getScale();
-        if (scale < 0.05f) scale = 0.05f;
-        return 1.f / scale;
-    }
-
     CCNode* buildCursor(std::string const& name, ccColor3B color) {
         auto holder = CCNode::create();
-        holder->setZOrder(30000);
 
-        // 게임 그림을 빌려 쓰지 않고 직접 그린다.
-        //
-        // 처음에는 게임에 있는 동그라미 그림을 갖다 썼는데, 그 그림은 특정
-        // 그림 묶음이 메모리에 올라와 있을 때만 찾을 수 있다. 에디터에서
-        // 그 묶음이 없으면 아무것도 안 나온다. 직접 그리면 그럴 일이 없다.
+        // 게임 그림을 빌려 쓰지 않고 직접 그린다. 게임 그림은 특정 그림 묶음이
+        // 메모리에 있을 때만 찾을 수 있어서, 없으면 아무것도 안 나온다.
         auto dot = CCDrawNode::create();
-        auto fill = ccColor4F{ color.r / 255.f, color.g / 255.f, color.b / 255.f, 0.85f };
-        dot->drawDot({ 0.f, 0.f }, 7.f, fill);
-        dot->drawDot({ 0.f, 0.f }, 3.f, ccColor4F{ 1.f, 1.f, 1.f, 0.9f });
+        auto fill = ccColor4F{ color.r / 255.f, color.g / 255.f, color.b / 255.f, 0.9f };
+        dot->drawDot({ 0.f, 0.f }, 6.f, ccColor4F{ 0.f, 0.f, 0.f, 0.55f });
+        dot->drawDot({ 0.f, 0.f }, 5.f, fill);
+        dot->drawDot({ 0.f, 0.f }, 2.f, ccColor4F{ 1.f, 1.f, 1.f, 0.95f });
         holder->addChild(dot);
 
-        // 글꼴에 없는 글자가 섞이면 글자를 아예 못 만든다. 그리고 못 만든
-        // 것을 그대로 붙이면 게임이 죽는다. 그릴 수 있는 글자만 남긴다.
+        // 글꼴에 없는 글자가 섞이면 글자를 아예 못 만든다. 그릴 수 있는 것만 남긴다.
         std::string plain;
         for (auto ch : name) {
-            if (static_cast<unsigned char>(ch) >= 0x20 && static_cast<unsigned char>(ch) < 0x7f) {
-                plain.push_back(ch);
-            }
+            auto code = static_cast<unsigned char>(ch);
+            if (code >= 0x20 && code < 0x7f) plain.push_back(ch);
         }
         if (plain.empty()) plain = "?";
 
         if (auto label = CCLabelBMFont::create(plain.c_str(), "chatFont.fnt")) {
-            label->setScale(0.5f);
+            label->setScale(0.45f);
             label->setColor(color);
             label->setAnchorPoint({ 0.f, 0.5f });
-            label->setPosition({ 9.f, 9.f });
+            label->setPosition({ 8.f, 8.f });
             holder->addChild(label);
         }
 
         return holder;
     }
-}
 
-namespace {
-    // 상대가 잡고 있는 물체들의 uid.
-    std::vector<std::string> g_peerSelection;
-    // 그 물체들에 테두리를 그리는 판. 오브젝트 레이어에 붙여 같이 움직이게 한다.
-    Ref<CCDrawNode> g_selectionDraw;
+    // 에디터 위에 까는 우리 판.
+    class CoopOverlay : public CCNode {
+    public:
+        Ref<CCDrawNode> m_outlines;
 
-    // 상대가 보고 있는 화면. 따라가기 버튼이 쓴다.
-    CCPoint g_peerView = { 0.f, 0.f };
-    float g_peerZoom = 0.f;
+        static CoopOverlay* create() {
+            auto ret = new CoopOverlay();
+            if (ret->init()) {
+                ret->autorelease();
+                return ret;
+            }
+            delete ret;
+            return nullptr;
+        }
 
-    std::chrono::steady_clock::time_point g_lastView;
-    constexpr auto VIEW_INTERVAL = std::chrono::milliseconds(1000);
+        bool init() override {
+            if (!CCNode::init()) return false;
+            auto outlines = CCDrawNode::create();
+            this->addChild(outlines);
+            m_outlines = outlines;
+            this->scheduleUpdate();
+            return true;
+        }
+
+        void update(float) override;
+    };
+
+    Ref<CoopOverlay> g_overlay;
+
+    // 레벨 좌표를 우리 판 위의 좌표로 바꾼다.
+    CCPoint toOverlay(CCNode* overlay, CCNode* from, CCPoint point) {
+        return overlay->convertToNodeSpace(from->convertToWorldSpace(point));
+    }
+
+    // 지금 에디터에 붙어 있는 우리 판. 없으면 만든다.
+    CoopOverlay* overlayFor(LevelEditorLayer* editor) {
+        if (!editor) return nullptr;
+        if (auto existing = g_overlay.data(); existing && existing->getParent() == editor) {
+            return existing;
+        }
+
+        auto overlay = CoopOverlay::create();
+        if (!overlay) return nullptr;
+
+        // 에디터 버튼들보다는 아래, 레벨보다는 위.
+        auto z = editor->m_editorUI ? editor->m_editorUI->getZOrder() - 1 : 99;
+        editor->addChild(overlay, z);
+        g_overlay = overlay;
+        return overlay;
+    }
+
+    void CoopOverlay::update(float) {
+        auto editor = LevelEditorLayer::get();
+        auto layer = editor ? editor->m_objectLayer : nullptr;
+        auto shown = layer && editor == this->getParent() && coop::inRoom() && cursorsShown();
+        this->setVisible(shown);
+        if (!shown) return;
+
+        for (auto& [id, cursor] : g_cursors) {
+            if (auto node = cursor.node.data()) {
+                node->setPosition(toOverlay(this, layer, cursor.levelPos));
+            }
+        }
+
+        auto draw = m_outlines.data();
+        if (!draw) return;
+        draw->clear();
+
+        auto line = ccColor4F{ 1.f, 0.75f, 0.3f, 0.95f };
+        std::size_t drawn = 0;
+        for (auto const& uid : g_peerSelection) {
+            if (drawn >= MAX_OUTLINES) break;
+            auto object = coop::objectForUid(uid);
+            if (!object) continue;
+
+            // 화면 밖으로 나간 물체는 게임이 잠시 떼어놓는다. 그런 건 안 보이니 건너뛴다.
+            auto parent = object->getParent();
+            if (!parent) continue;
+
+            auto box = object->boundingBox();
+            CCPoint corners[4] = {
+                toOverlay(this, parent, { box.getMinX(), box.getMinY() }),
+                toOverlay(this, parent, { box.getMaxX(), box.getMinY() }),
+                toOverlay(this, parent, { box.getMaxX(), box.getMaxY() }),
+                toOverlay(this, parent, { box.getMinX(), box.getMaxY() }),
+            };
+            // 속을 채우지 않고 테두리만. 그 물체 자체는 가리지 않아야 한다.
+            draw->drawPolygon(corners, 4, ccColor4F{ 0.f, 0.f, 0.f, 0.f }, 1.2f, line);
+            ++drawn;
+        }
+    }
 }
 
 namespace coop {
@@ -122,41 +211,10 @@ namespace coop {
         }
     }
 
-    // 상대가 잡고 있는 물체에 테두리를 그린다. 주기적으로 부른다.
+    // 판이 붙어 있는지만 챙긴다. 실제 그리기는 판이 매 프레임 알아서 한다.
     void drawPeerSelection() {
-        auto editor = LevelEditorLayer::get();
-        if (!editor || !editor->m_objectLayer) return;
-
-        // 판이 없거나 다른 레벨의 것이면 새로 붙인다.
-        auto draw = g_selectionDraw.data();
-        if (!draw || draw->getParent() != editor->m_objectLayer) {
-            draw = CCDrawNode::create();
-            draw->setZOrder(29000);
-            editor->m_objectLayer->addChild(draw);
-            g_selectionDraw = draw;
-        }
-
-        draw->clear();
-        if (g_peerSelection.empty()) return;
-
-        // 테두리 두께도 레벨과 같이 얇아진다. 축소해놓고 보면 선이 사라진다.
-        auto thickness = 1.2f * counterScale(editor->m_objectLayer);
-        auto line = ccColor4F{ 1.f, 0.75f, 0.3f, 0.9f };
-        for (auto const& uid : g_peerSelection) {
-            auto object = objectForUid(uid);
-            if (!object) continue;
-
-            auto box = object->boundingBox();
-            CCPoint corners[4] = {
-                { box.getMinX(), box.getMinY() },
-                { box.getMaxX(), box.getMinY() },
-                { box.getMaxX(), box.getMaxY() },
-                { box.getMinX(), box.getMaxY() },
-            };
-            // 속을 채우지 않고 테두리만. 상대가 무엇을 잡았는지 보이되
-            // 그 물체 자체는 가리지 않아야 한다.
-            draw->drawPolygon(corners, 4, ccColor4F{ 0.f, 0.f, 0.f, 0.f }, thickness, line);
-        }
+        if (!inRoom()) return;
+        overlayFor(LevelEditorLayer::get());
     }
 
     void sendView() {
@@ -168,17 +226,28 @@ namespace coop {
         if (now - g_lastView < VIEW_INTERVAL) return;
         g_lastView = now;
 
+        auto layer = editor->m_objectLayer;
+        auto size = CCDirector::get()->getWinSize();
+        // 화면 한가운데가 레벨의 어디인지. 화면 크기가 달라도 같은 곳을 보려면
+        // 판의 위치가 아니라 이 값을 주고받아야 한다. 폰과 컴퓨터는 화면 크기가
+        // 달라서, 판의 위치를 그대로 옮기면 한쪽으로 쏠려 보인다.
+        auto center = layer->convertToNodeSpace(CCPoint(size.width / 2.f, size.height / 2.f));
+
         matjson::Value msg;
         msg["type"] = "view";
-        msg["x"] = editor->m_objectLayer->getPositionX();
-        msg["y"] = editor->m_objectLayer->getPositionY();
-        msg["z"] = editor->m_objectLayer->getScale();
+        msg["x"] = layer->getPositionX();
+        msg["y"] = layer->getPositionY();
+        msg["z"] = layer->getScale();
+        msg["cx"] = center.x;
+        msg["cy"] = center.y;
         send(std::move(msg));
     }
 
-    void applyPeerView(float x, float y, float zoom) {
-        g_peerView = cocos2d::CCPoint(x, y);
+    void applyPeerView(float x, float y, float zoom, bool hasCenter, float cx, float cy) {
+        g_peerLayerPos = CCPoint(x, y);
         g_peerZoom = zoom;
+        g_peerHasCenter = hasCenter;
+        g_peerCenter = CCPoint(cx, cy);
     }
 
     bool hasPeerView() {
@@ -190,13 +259,29 @@ namespace coop {
         auto editor = LevelEditorLayer::get();
         if (!editor || !editor->m_objectLayer || !hasPeerView()) return;
 
-        editor->m_objectLayer->setScale(g_peerZoom);
-        editor->m_objectLayer->setPosition(g_peerView);
+        auto layer = editor->m_objectLayer;
+        layer->setScale(g_peerZoom);
+
+        // 옛 판은 가운데 좌표를 안 보낸다. 그때는 예전처럼 판 위치를 그대로 쓴다.
+        if (!g_peerHasCenter) {
+            layer->setPosition(g_peerLayerPos);
+            return;
+        }
+
+        // 상대 화면 가운데에 있던 레벨 좌표를 내 화면 가운데로 가져온다.
+        auto size = CCDirector::get()->getWinSize();
+        auto target = CCPoint(size.width / 2.f, size.height / 2.f);
+        auto now = layer->convertToWorldSpace(g_peerCenter);
+        if (auto parent = layer->getParent()) {
+            target = parent->convertToNodeSpace(target);
+            now = parent->convertToNodeSpace(now);
+        }
+        layer->setPosition(layer->getPosition() + (target - now));
     }
 
     void sendCursor(CCPoint position) {
         if (!inRoom()) return;
-        if (!Mod::get()->getSettingValue<bool>("show-cursors")) return;
+        if (!cursorsShown()) return;
 
         auto now = std::chrono::steady_clock::now();
         if (now - g_lastSent < SEND_INTERVAL) return;
@@ -218,24 +303,23 @@ namespace coop {
         // 사실은 남아야, 안 보이는 원인이 전달 문제인지 그리기 문제인지 갈린다.
         ++g_gotCount;
 
-        if (!Mod::get()->getSettingValue<bool>("show-cursors")) return;
+        if (!cursorsShown()) return;
 
-        auto editor = LevelEditorLayer::get();
-        if (!editor || !editor->m_objectLayer) return;
+        auto overlay = overlayFor(LevelEditorLayer::get());
+        if (!overlay) return;
 
         auto found = g_cursors.find(id);
-        if (found == g_cursors.end()) {
+        if (found == g_cursors.end() || !found->second.node || found->second.node->getParent() != overlay) {
+            if (found != g_cursors.end()) {
+                if (auto old = found->second.node.data()) old->removeFromParent();
+                g_cursors.erase(found);
+            }
             auto node = buildCursor(name.empty() ? "?" : name, colorFor(id));
-            // 오브젝트 레이어에 붙여야 레벨을 움직이거나 확대해도 같이 따라간다.
-            editor->m_objectLayer->addChild(node);
-            found = g_cursors.emplace(id, PeerCursor{ node, {} }).first;
+            overlay->addChild(node);
+            found = g_cursors.emplace(id, PeerCursor{ node, position, {} }).first;
         }
 
-        if (auto node = found->second.node.data()) {
-            node->setPosition(position);
-            node->setScale(counterScale(editor->m_objectLayer));
-            node->setVisible(true);
-        }
+        found->second.levelPos = position;
         found->second.lastSeen = std::chrono::steady_clock::now();
     }
 
@@ -252,10 +336,7 @@ namespace coop {
     void clearCursors() {
         g_peerSelection.clear();
         g_peerZoom = 0.f;
-        if (auto draw = g_selectionDraw.data()) {
-            draw->removeFromParent();
-        }
-        g_selectionDraw = nullptr;
+        g_peerHasCenter = false;
 
         for (auto& [id, cursor] : g_cursors) {
             if (auto node = cursor.node.data()) {
@@ -263,17 +344,14 @@ namespace coop {
             }
         }
         g_cursors.clear();
+
+        if (auto overlay = g_overlay.data()) {
+            overlay->removeFromParent();
+        }
+        g_overlay = nullptr;
     }
 
     void fadeOldCursors() {
-        // 상대가 가만히 있어도 내가 확대/축소하면 크기가 어긋난다. 여기서 맞춘다.
-        if (auto editor = LevelEditorLayer::get(); editor && editor->m_objectLayer) {
-            auto scale = counterScale(editor->m_objectLayer);
-            for (auto& [id, cursor] : g_cursors) {
-                if (auto node = cursor.node.data()) node->setScale(scale);
-            }
-        }
-
         auto now = std::chrono::steady_clock::now();
         for (auto it = g_cursors.begin(); it != g_cursors.end();) {
             if (now - it->second.lastSeen > CURSOR_LIFETIME) {

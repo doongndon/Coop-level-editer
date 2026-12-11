@@ -145,10 +145,26 @@ namespace {
 
     // 서버에서 받은 내용을 적용하는 동안 참이 되는 표시.
     // 적용 중에 걸린 훅이 그 내용을 다시 서버로 보내는 걸 막는다.
+    //
+    // 겹쳐 쓸 수 있어야 한다. 안쪽에서 끝날 때 무조건 거짓으로 돌리면, 바깥쪽이
+    // 아직 적용 중인데도 "다 끝났다"가 되어 그 뒤의 변경이 도로 방에 올라간다.
     struct RemoteScope {
+        bool m_was = g_applyingRemote;
         RemoteScope() { g_applyingRemote = true; }
-        ~RemoteScope() { g_applyingRemote = false; }
+        ~RemoteScope() { g_applyingRemote = m_was; }
     };
+
+    // 방의 레벨을 통째로 다시 받는 중인지, 그리고 그 전에 내가 알던 것들.
+    //
+    // 다시 받기는 원래 "있는 것은 고치고 없는 것은 만든다"만 했다. 그래서 방에는
+    // 없는데 내 쪽에만 남은 것은 영영 안 지워졌다. 받기 전에 아는 것들을 적어
+    // 두었다가, 다 받고 나서 끝내 안 온 것을 치운다.
+    //
+    // 손님만 한다. 방장 레벨은 원본이라, 서버가 너무 커서 못 받은 물건이 있어도
+    // 방장 쪽에서는 절대 지우면 안 된다.
+    bool g_snapshotActive = false;
+    std::unordered_set<std::string> g_snapshotKnown;
+    std::unordered_set<std::string> g_snapshotSeen;
 
     std::string makeUid() {
         if (g_clientId.empty()) {
@@ -467,6 +483,28 @@ namespace {
         }
     }
 
+    // 방의 레벨이 다 왔다. 다시 받기 전에 알던 것 가운데 끝내 안 온 것을 치운다.
+    void finishRoomSnapshot() {
+        if (!g_snapshotActive) return;
+        g_snapshotActive = false;
+
+        auto editor = LevelEditorLayer::get();
+        if (!editor || !g_active || g_hosting) return;
+
+        std::vector<std::string> stale;
+        for (auto const& uid : g_snapshotKnown) {
+            if (!g_snapshotSeen.contains(uid) && g_objectByUid.contains(uid)) stale.push_back(uid);
+        }
+        g_snapshotKnown.clear();
+        g_snapshotSeen.clear();
+        if (stale.empty()) return;
+
+        RemoteScope scope;
+        ensurePresent(editor);
+        for (auto const& uid : stale) applyRemove(editor, uid);
+        log::info("다시 받기: 방에 없는 것 {}개를 치웠습니다", stale.size());
+    }
+
     // 모아둔 것을 실제로 내보낸다.
     void flushOutgoing() {
         if (g_outgoing.size() == 0) return;
@@ -552,14 +590,20 @@ namespace {
         // 안에 있는 둘은 둘 다 통과해 각각 만들어진다. 그러고는 하나만 짝을
         // 짓는다. 짝 없는 물체가 딱 절반씩 쌓여 오브젝트 수가 두 배가 됐다.
         // 실제로 한쪽 110개에 다른 쪽 220개였다.
-        std::unordered_set<std::string> seen;
+        //
+        // 둘 중 남길 것은 뒤에 온 것이다. 앞의 것을 남기면, 받는 도중에 상대가
+        // 고친 내용이 옛 내용에 밀려 사라진다.
+        std::unordered_map<std::string, std::size_t> lastAt;
+        for (std::size_t i = 0; i < count; ++i) {
+            lastAt[g_incoming[i].first] = i;
+        }
 
         for (std::size_t i = 0; i < count; ++i) {
             auto const& [uid, data] = g_incoming[i];
             if (data.empty()) continue;
 
-            // 이번 묶음에서 이미 다룬 uid면 건너뛴다. 같은 물건이다.
-            if (!seen.insert(uid).second) continue;
+            // 이 묶음 뒤쪽에 같은 물건의 더 새 내용이 있으면 이건 건너뛴다.
+            if (lastAt[uid] != i) continue;
 
             // 이미 아는 것은 고쳐야 할 수도 있으니 따로 처리한다.
             if (g_objectByUid.contains(uid)) {
@@ -665,7 +709,7 @@ namespace coop {
         return g_applyingRemote;
     }
 
-    void enterEditor() {
+    void resetSync() {
         // 방이 바뀌었거나 에디터를 새로 열었다. 이전 대응표는 모두 의미가 없다.
         g_uidByLocalId.clear();
         g_objectByUid.clear();
@@ -681,11 +725,31 @@ namespace coop {
         g_incoming.clear();
         g_stillComing = 0;
         g_outgoing = matjson::Value::array();
+        g_snapshotActive = false;
+        g_snapshotKnown.clear();
+        g_snapshotSeen.clear();
         forgetAppliedSettings();
+    }
+
+    void enterEditor() {
+        resetSync();
 
         matjson::Value msg;
         msg["type"] = "resync";
         send(std::move(msg));
+    }
+
+    bool isHosting() {
+        return g_hosting;
+    }
+
+    // 지금 아는 것들을 적어둔다. 방의 레벨이 다 오면 끝내 안 온 것을 치운다.
+    void beginRoomSnapshot() {
+        g_snapshotKnown.clear();
+        g_snapshotSeen.clear();
+        g_snapshotActive = !g_hosting && g_active;
+        if (!g_snapshotActive) return;
+        for (auto const& [uid, held] : g_objectByUid) g_snapshotKnown.insert(uid);
     }
 
     // 방을 만들려면 올릴 레벨이 열려 있어야 한다.
@@ -699,6 +763,12 @@ namespace coop {
 
         // 받은 것은 g_incoming에 쌓이고, 이미 아는 uid는 그 자리에서 고쳐진다.
         // 그래서 레벨을 비우지 않아도 어긋난 것만 제자리를 찾는다.
+        //
+        // 아직 안 보낸 내 것을 먼저 보낸다. 서버가 그것까지 담은 목록을 돌려줘야
+        // 방금 놓은 물건이 "방에 없는 것"으로 몰려 지워지지 않는다.
+        flushOutgoing();
+        beginRoomSnapshot();
+
         matjson::Value msg;
         msg["type"] = "resync";
         send(std::move(msg));
@@ -988,6 +1058,11 @@ namespace coop {
         auto editor = LevelEditorLayer::get();
         if (!editor) return;
 
+        // 시험 플레이 중에는 트리거가 물체를 옮긴다. 그걸 편집으로 읽어 보내면
+        // 상대 화면에서 물체가 플레이 도중 자리로 가버린다. 사람이 직접 고친
+        // 것은 noticeLocalEdit()가 따로 챙긴다.
+        if (isPlaytesting(editor)) return;
+
         for (unsigned int i = 0; i < selected->count(); ++i) {
             inspect(editor, static_cast<GameObject*>(selected->objectAtIndex(i)));
         }
@@ -1066,11 +1141,13 @@ namespace coop {
                 auto uid = entry["uid"].asString().unwrapOr("");
                 auto data = entry["data"].asString().unwrapOr("");
                 if (uid.empty() || data.empty()) continue;
+                if (type == "state" && g_snapshotActive) g_snapshotSeen.insert(uid);
                 g_incoming.emplace_back(std::move(uid), std::move(data));
             }
 
             if (type == "state") {
                 g_stillComing = static_cast<int>(msg["left"].asInt().unwrapOr(0));
+                if (g_stillComing == 0) finishRoomSnapshot();
             }
             return;
         }
@@ -1078,33 +1155,39 @@ namespace coop {
         auto uid = msg["uid"].asString().unwrapOr("");
         if (uid.empty()) return;
 
-        // 여기부터는 레벨을 직접 건드리므로 에디터가 있어야 한다.
         auto editor = LevelEditorLayer::get();
-        if (!editor) {
-            // 아직 없으면 이것들도 줄에 세워둔다. 버리면 그 편집만 영영 빠진다.
-            if (type == "add" || type == "update") {
-                if (auto data = msg["data"].asString().unwrapOr(""); !data.empty()) {
-                    g_incoming.emplace_back(uid, std::move(data));
-                }
-            } else if (type == "remove") {
-                // 아직 만들지도 않은 것을 지우라는 것이니 줄에서 빼면 된다.
-                std::erase_if(g_incoming, [&uid](auto const& entry) {
-                    return entry.first == uid;
-                });
-            }
-            return;
-        }
 
-        // 레벨을 건드리기 전에 우리 목록이 레벨과 맞는지 확인한다.
-        ensurePresent(editor);
+        // 바로 반영해도 되는지.
+        //
+        // 받아둔 줄이 남아 있으면 그 뒤에 선다. 큰 레벨을 받는 도중에 상대가
+        // 고치거나 지운 것을 먼저 반영하면, 줄에 서 있던 옛 내용이 뒤늦게 만들어
+        // 지면서 고친 것이 되돌아가고 지운 것이 되살아난다. 은행 창구에서 먼저
+        // 온 사람 앞으로 새치기하면 장부가 꼬이는 것과 같다.
+        //
+        // 동기화가 아직 안 켜진 에디터(방을 옮기는 중인 내 원래 레벨)에도
+        // 반영하지 않는다. 그건 방의 레벨이 아니다.
+        auto direct = editor && g_active && g_incoming.empty();
 
         if (type == "add" || type == "update") {
             auto data = msg["data"].asString().unwrapOr("");
             if (data.empty()) return;
+            if (!direct) {
+                g_incoming.emplace_back(uid, std::move(data));
+                return;
+            }
+            ensurePresent(editor);
             applyState(editor, uid, data);
         }
         else if (type == "remove") {
-            applyRemove(editor, uid);
+            // 아직 만들지 않은 것이면 줄에서 빼고, 이미 있는 것이면 지운다.
+            std::erase_if(g_incoming, [&uid](auto const& entry) {
+                return entry.first == uid;
+            });
+            g_snapshotSeen.erase(uid);
+            if (editor && g_active) {
+                ensurePresent(editor);
+                applyRemove(editor, uid);
+            }
         }
     }
 

@@ -2,12 +2,14 @@
 
 #include <ixwebsocket/IXWebSocket.h>
 
-#include <filesystem>
-#include <fstream>
 #include <Geode/ui/Notification.hpp>
+#include <Geode/utils/file.hpp>
+
+#include <asp/fs.hpp>
 
 #include <atomic>
 #include <cctype>
+#include <utility>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -39,7 +41,8 @@ namespace {
     std::string g_peerStats;
 
     // 혼자 시험하기. 서버가 내가 보낸 것을 가짜 상대 이름으로 돌려준다.
-    bool g_solo = false;
+    // 소켓 실톳에서도 읽으므로 atomic으로 둔다.
+    std::atomic<bool> g_solo = false;
 
     // 아직 접속 전에 "방 만들기"를 누른 경우. 연결되면 들어가기 대신 만들기를 보낸다.
     std::atomic<bool> g_createOnConnect = false;
@@ -53,33 +56,42 @@ namespace {
         return Mod::get()->getSettingValue<std::string>(key);
     }
 
-    // 인증서 묶음을 파일로 한 번 꺼내놓고 그 경로를 돌려준다.
-    // 내용을 그대로 넘기는 방법도 있지만 IXWebSocket v11.4.6은 그 경우
-    // 검사 단계에서 "파일이 없다"며 막아버려서 파일로 쓰는 편이 확실하다.
+    bool isPlainAscii(std::string const& text) {
+        for (auto ch : text) {
+            if (static_cast<unsigned char>(ch) >= 0x80) return false;
+        }
+        return true;
+    }
+
+    // 암호화 연결에 쓸 인증서 묶음의 자리.
+    //
+    // IXWebSocket v11.4.6은 묶음을 파일로만 받는다. 그런데 그 파일을 여는 쪽이
+    // 윈도우에서 한글 같은 글자가 섞인 경로를 못 연다. 사용자 이름이 한글이면
+    // 저장 폴더 경로에 한글이 들어가서 "인증서를 못 읽었다"며 접속이 안 된다.
+    //
+    // 그래서 경로가 영문으로만 된 자리를 찾아 쓴다. 그런 자리가 없으면 윈도우는
+    // 운영체제가 들고 있는 인증서를 쓴다. 안드로이드는 그게 안 되지만, 안드로이드
+    // 경로에는 한글이 들어갈 일이 없다.
     std::string caBundlePath() {
-        auto path = Mod::get()->getSaveDir() / "cacert.pem";
+        asp::fs::Path places[] = {
+            Mod::get()->getSaveDir() / "cacert.pem",
+            dirs::getModRuntimeDir() / Mod::get()->getID() / "cacert.pem",
+        };
 
-        std::error_code ec;
-        if (!std::filesystem::exists(path, ec)) {
-            std::ofstream out(path, std::ios::binary);
-            if (!out) {
-                log::warn("인증서 묶음을 저장하지 못했습니다. wss:// 접속이 실패할 수 있습니다");
-                return "";
-            }
-            out << coop::caBundlePem();
+        for (auto const& path : places) {
+            auto text = path.string();
+            if (!isPlainAscii(text)) continue;
+            if (asp::fs::exists(path)) return text;
+            if (file::writeString(path, coop::caBundlePem())) return text;
         }
-        return path.string();
-    }
 
-    // 마지막으로 있었던 방. 게임을 껐다 켜도 그 방으로 돌아가려고 기억해둔다.
-    std::string savedRoom() {
-        return settingString("room-name");
-    }
-
-    void rememberRoom(std::string const& room) {
-        if (savedRoom() != room) {
-            Mod::get()->setSettingValue<std::string>("room-name", room);
-        }
+#ifdef GEODE_IS_WINDOWS
+        // IXWebSocket이 "운영체제 것을 써라"로 알아듣는 값이다.
+        return "SYSTEM";
+#else
+        log::warn("인증서 묶음을 둘 자리를 찾지 못했습니다. 암호화 접속이 실패할 수 있습니다");
+        return "";
+#endif
     }
 
     void sendRaw(matjson::Value const& msg) {
@@ -110,10 +122,16 @@ namespace {
     // 메인 스레드에서만 읽고 쓴다.
     std::string g_pendingRoom;
 
+    // 끊겼다 붙어서 다시 들어가는 중인 방. 서버 답을 받으면 비운다.
+    std::string g_rejoinRoom;
+
     // 방에 있다가 끊겼으면 그 방을 기억해둔다. 방 밖이었으면 아무것도 안 한다.
     void rememberWhereWeWere() {
         Loader::get()->queueInMainThread([]() {
-            if (!g_currentRoom.empty()) g_pendingRoom = g_currentRoom;
+            if (!g_currentRoom.empty()) {
+                g_pendingRoom = g_currentRoom;
+                g_rejoinRoom = g_currentRoom;
+            }
         });
     }
 
@@ -160,9 +178,10 @@ namespace {
             case ix::WebSocketMessageType::Close:
                 g_state = coop::State::Connecting;
                 g_peerCount = 0;
+                // 이 글은 게임 글꼴로 창에 그려진다. 한글은 빈칸으로 나온다.
                 setLastError(
                     msg->closeInfo.reason.empty()
-                        ? fmt::format("연결이 끊어졌습니다 ({})", msg->closeInfo.code)
+                        ? fmt::format("Disconnected ({}) - reconnecting", msg->closeInfo.code)
                         : msg->closeInfo.reason
                 );
                 rememberWhereWeWere();
@@ -225,9 +244,31 @@ namespace {
             // 어느 방에 있는지는 서버 말만 믿는다.
             if (type == "room") {
                 auto name = value["name"].asString().unwrapOr("");
-                // 없어진 방으로 계속 되돌아가려 하지 않도록, 결과는 늘 기억해둔다.
-                rememberRoom(name);
-                if (name == g_currentRoom) return;
+                auto mode = value["mode"].asString().unwrapOr("");
+                auto rejoin = std::exchange(g_rejoinRoom, std::string());
+
+                // 끊긴 사이에 내 방이 사라졌다.
+                //
+                // 방은 마지막 사람이 나가는 순간 없어진다. 방장 혼자 있다가 폰
+                // 화면이 꺼져 잠깐 끊기면 방이 통째로 사라지고, 다시 붙어도 들어갈
+                // 방이 없다. 방장의 레벨이 원본이니 같은 이름으로 다시 열면 된다.
+                if (name.empty() && !rejoin.empty() && rejoin == g_currentRoom && coop::isHosting()) {
+                    sendRoomAction("create", rejoin);
+                    return;
+                }
+
+                if (name == g_currentRoom) {
+                    if (name.empty()) return;
+                    // 같은 방에 다시 들어왔다. 대응표는 그대로 쓴다.
+                    if (mode == "host" && coop::isHosting()) {
+                        // 방이 새로 열렸다. 비어 있으니 내 레벨을 다시 올린다.
+                        coop::uploadWholeLevel();
+                    } else if (mode == "guest") {
+                        // 끊긴 사이에 상대가 지운 것은 곧 올 목록에 없다.
+                        coop::beginRoomSnapshot();
+                    }
+                    return;
+                }
 
                 g_currentRoom = name;
                 g_peerCount = 0;
@@ -236,12 +277,14 @@ namespace {
 
                 // 방이 바뀌면 이전 방에서 쓰던 대응표는 전부 의미가 없다.
                 // 여기서 비우지 않으면 옛 uid가 새 방에 섞여 들어가 꼬인다.
-                coop::enterEditor();
+                //
+                // 방의 레벨을 다시 달라고는 하지 않는다. 서버가 들어오는 사람에게
+                // 이미 보내주고, 손님은 임시 에디터가 열릴 때 한 번 더 받는다.
+                coop::resetSync();
 
                 // 한 레벨에서 같이 작업하므로 어느 레벨이 원본인지 정해야 한다.
                 // 방이 비어 있으면 내 레벨이 원본이 되고(host),
                 // 이미 레벨이 있으면 내 것을 비우고 그것을 받는다(guest).
-                auto mode = value["mode"].asString().unwrapOr("");
                 std::string note;
                 if (mode == "host") {
                     coop::uploadWholeLevel();
@@ -289,7 +332,10 @@ namespace {
                 coop::applyPeerView(
                     static_cast<float>(value["x"].asDouble().unwrapOr(0)),
                     static_cast<float>(value["y"].asDouble().unwrapOr(0)),
-                    static_cast<float>(value["z"].asDouble().unwrapOr(0))
+                    static_cast<float>(value["z"].asDouble().unwrapOr(0)),
+                    value.contains("cx"),
+                    static_cast<float>(value["cx"].asDouble().unwrapOr(0)),
+                    static_cast<float>(value["cy"].asDouble().unwrapOr(0))
                 );
                 return;
             }
@@ -441,8 +487,8 @@ namespace coop {
     }
 
     void createRoom(std::string room) {
+        g_rejoinRoom.clear();
         if (g_state != State::Connected) {
-            rememberRoom(room);
             g_pendingRoom = room;
             g_createOnConnect = true;
             connect();
@@ -452,8 +498,8 @@ namespace coop {
     }
 
     void joinRoom(std::string room) {
+        g_rejoinRoom.clear();
         if (g_state != State::Connected) {
-            rememberRoom(room);
             g_pendingRoom = room;
             g_createOnConnect = false;
             connect();
@@ -463,9 +509,9 @@ namespace coop {
     }
 
     void leaveRoom() {
-        rememberRoom("");
         // 나가겠다고 해놓고 다시 붙을 때 도로 들어가면 안 된다.
         g_pendingRoom.clear();
+        g_rejoinRoom.clear();
         if (g_state != State::Connected) {
             g_currentRoom.clear();
             return;

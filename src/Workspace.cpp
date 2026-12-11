@@ -96,8 +96,15 @@ namespace {
             || name.rfind(OLD_WORKSPACE_MARK, 0) == 0;
     }
 
+    // 같은 레벨을 두 번 지우지 않는다.
+    //
+    // 임시 레벨은 두 길로 지워질 수 있다. 레벨 목록이 뜰 때 남은 것을 훑어
+    // 지우는 길과, 방을 옮긴 뒤 버린 것을 지우는 길. 둘이 겹치면 이미 목록에서
+    // 빠진 레벨을 또 지우라고 하게 된다. 목록에 아직 있을 때만 지운다.
     void reallyDelete(GJGameLevel* level) {
         if (!level) return;
+        auto local = LocalLevelManager::sharedState();
+        if (!local || !local->m_localLevels || !local->m_localLevels->containsObject(level)) return;
         if (auto manager = GameLevelManager::sharedState()) {
             manager->deleteLevel(level);
         }

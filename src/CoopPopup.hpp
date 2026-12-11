@@ -8,49 +8,65 @@
 
 // 방 창.
 //
-// 규칙은 하나다. 방은 "Create Room"으로만 생기고, 들어가기는 목록에서만 한다.
-// 이름을 쳐서 들어가는 길을 없앤 이유는, 오타 하나로 아무도 없는 방에 혼자
-// 들어가 놓고 "왜 상대가 안 보이지" 하게 되기 때문이다.
+// 방 밖에 있을 때와 방 안에 있을 때 보여줄 것이 전혀 다르다. 한 화면에 다
+// 늘어놓으면 지금 무엇을 할 수 있는지가 안 보인다. 그래서 두 화면을 두고
+// 지금 상태에 맞는 쪽만 띄운다.
 //
-// 서버 주소는 여기서 다루지 않는다. 정해진 서버로 자동 접속한다.
+// - 방 밖: 방 목록(눌러서 들어가기)과 방 만들기
+// - 방 안: 채팅, 상대에게 가기, 다시 받기, 나가기
+//
+// 숫자로 된 진단 정보는 평소에는 필요 없다. 왼쪽 위 (i) 버튼 안에 넣어둔다.
 class CoopPopup : public geode::Popup {
 protected:
-    geode::TextInput* m_roomInput = nullptr;
+    cocos2d::CCNode* m_lobby = nullptr;
+    cocos2d::CCNode* m_room = nullptr;
+
+    // 방 밖
+    cocos2d::CCNode* m_roomList = nullptr;
+    cocos2d::CCLabelBMFont* m_listNote = nullptr;
+    geode::TextInput* m_nameInput = nullptr;
     geode::TextInput* m_passwordInput = nullptr;
-    cocos2d::CCMenu* m_roomListMenu = nullptr;
-    CCMenuItemSpriteExtra* m_createButton = nullptr;
-    CCMenuItemSpriteExtra* m_leaveButton = nullptr;
-    CCMenuItemSpriteExtra* m_updateButton = nullptr;
-    CCMenuItemSpriteExtra* m_followButton = nullptr;
-    cocos2d::CCLabelBMFont* m_whereLabel = nullptr;
-    cocos2d::CCLabelBMFont* m_versionLabel = nullptr;
-    // 진단은 두 줄이다. 한 덩어리로 만들면 줄바꿈 처리 때문에 아무것도
-    // 안 그려지는 일이 있어서, 아예 라벨을 둘로 나눴다.
-    cocos2d::CCLabelBMFont* m_myStatsLabel = nullptr;
-    cocos2d::CCLabelBMFont* m_peerStatsLabel = nullptr;
-    cocos2d::CCLabelBMFont* m_emptyLabel = nullptr;
-    cocos2d::CCLabelBMFont* m_statusLabel = nullptr;
+    cocos2d::CCMenu* m_createMenu = nullptr;
+    cocos2d::CCLabelBMFont* m_hostHint = nullptr;
+    cocos2d::CCLabelBMFont* m_connection = nullptr;
     std::string m_shownRooms;
+    bool m_shownCanHost = false;
+    bool m_layoutDone = false;
+
+    // 방 안
+    cocos2d::CCLabelBMFont* m_roomName = nullptr;
+    cocos2d::CCLabelBMFont* m_roomPeople = nullptr;
+    CCMenuItemSpriteExtra* m_followButton = nullptr;
 
     bool init();
     void tick(float);
+    void buildLobby();
+    void buildRoom();
     void rebuildRoomList();
-    // 방을 만들거나 들어가기 직전에 열쇠를 정해준다.
+    void layoutLobby(bool canHost);
     void useTypedPassword();
 
-    CCMenuItemSpriteExtra* m_soloButton = nullptr;
-
-    void onCreate(CCMenuItemSpriteExtra*);
-    void onLeave(CCMenuItemSpriteExtra*);
-    void onSolo(CCMenuItemSpriteExtra*);
-    void onUpdate(CCMenuItemSpriteExtra*);
-    void onChat(CCMenuItemSpriteExtra*);
-    void onFollow(CCMenuItemSpriteExtra*);
-    // 들어가면 내 레벨이 지워지므로 먼저 물어본다.
+    void onCreate();
     void askJoin(std::string const& name, bool locked);
 
 public:
     static CoopPopup* create();
+};
+
+// 버전, 서버, 진단 숫자, 업데이트. 문제가 생겼을 때만 볼 것들.
+class CoopInfoPopup : public geode::Popup {
+protected:
+    cocos2d::CCLabelBMFont* m_versionLabel = nullptr;
+    cocos2d::CCLabelBMFont* m_myStatsLabel = nullptr;
+    cocos2d::CCLabelBMFont* m_peerStatsLabel = nullptr;
+    CCMenuItemSpriteExtra* m_updateButton = nullptr;
+    CCMenuItemSpriteExtra* m_soloButton = nullptr;
+
+    bool init();
+    void tick(float);
+
+public:
+    static CoopInfoPopup* create();
 };
 
 // 방에서 레벨을 받는 동안 띄우는 창.
@@ -82,8 +98,9 @@ protected:
 
     bool init();
     void tick(float);
-    void onSend(CCMenuItemSpriteExtra*);
+    void onSend();
 
 public:
+    void onClose(cocos2d::CCObject*) override;
     static CoopChatPopup* create();
 };

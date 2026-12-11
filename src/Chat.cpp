@@ -18,6 +18,8 @@ namespace {
 
     // 창을 닫아둔 사이에 온 줄 수. 에디터 버튼에 숫자로 띄운다.
     int g_unread = 0;
+    // 채팅 창이 떠 있는지. 떠 있으면 읽은 것으로 치고 알림도 띄우지 않는다.
+    bool g_chatOpen = false;
 
     // 이 글꼴이 그릴 수 있는 글자만 남긴다.
     std::string keepDrawable(std::string const& text) {
@@ -53,8 +55,15 @@ namespace coop {
     }
 
     void addChatLine(std::string const& who, std::string const& text) {
-        g_lines.push_back(fmt::format("{}: {}", who, text));
+        // 받은 글도 거른다. 상대가 다른 판의 모드를 쓰면 못 그리는 글자가 올 수 있다.
+        auto name = keepDrawable(who);
+        auto body = keepDrawable(text);
+        if (body.empty()) return;
+        if (name.empty()) name = "?";
+
+        g_lines.push_back(fmt::format("{}: {}", name, body));
         while (g_lines.size() > KEEP) g_lines.pop_front();
+        if (g_chatOpen) return;
         ++g_unread;
 
         // 창을 닫아둔 채로도 왔다는 것은 알아야 한다.
@@ -74,6 +83,11 @@ namespace coop {
 
     void markChatRead() {
         g_unread = 0;
+    }
+
+    void setChatOpen(bool open) {
+        g_chatOpen = open;
+        if (open) g_unread = 0;
     }
 
     // 최근 몇 줄을 한 덩어리로. 창에서 그대로 띄운다.
