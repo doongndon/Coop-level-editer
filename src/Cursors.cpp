@@ -147,8 +147,10 @@ namespace {
         auto overlay = CoopOverlay::create();
         if (!overlay) return nullptr;
 
-        // 에디터 버튼들보다는 아래, 레벨보다는 위.
-        auto z = editor->m_editorUI ? editor->m_editorUI->getZOrder() - 1 : 99;
+        // 에디터 버튼들보다는 아래, 레벨보다는 위. 버튼 판의 층을 모르면 맨 위에
+        // 둔다. 커서가 버튼 위에 살짝 걸리는 편이 레벨 뒤로 숨는 것보다 낫다.
+        int z = 9999;
+        if (auto ui = editor->m_editorUI; ui && ui->getZOrder() > 1) z = ui->getZOrder() - 1;
         editor->addChild(overlay, z);
         g_overlay = overlay;
         return overlay;

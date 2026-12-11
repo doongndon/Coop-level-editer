@@ -44,6 +44,18 @@ class $modify(CoopEditorUI, EditorUI) {
         Badges m_badges;
         int m_shownUnread = -1;
         int m_shownState = -1;
+
+        // 에디터가 닫힌다. 방에서도 나간다.
+        //
+        // 그대로 두면 방장이 메뉴로 나가도 방에는 남아 있는 것으로 보여서,
+        // 상대는 방장이 있는 줄 알고 혼자 계속 만든다. 나가는 길(저장하고
+        // 나가기, 그냥 나가기, 저장하고 플레이 등)이 여럿이라 하나하나 잡지
+        // 않고 에디터가 사라지는 순간 한 번에 잡는다.
+        //
+        // 방에 들어가느라 임시 레벨로 옮겨 가는 중이면 나가면 안 된다.
+        ~Fields() {
+            if (coop::inRoom() && !coop::isOpeningWorkspace()) coop::leaveRoom();
+        }
     };
 
     // 우리 버튼의 그림. 테두리 동그라미 위에 커서 두 개.

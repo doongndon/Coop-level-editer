@@ -140,6 +140,9 @@ namespace coop {
     bool hasPendingWorkspace();
     void openPendingWorkspace();
     bool inWorkspace();
+    // 방 때문에 임시 레벨의 에디터를 여는 중인지. 그동안 옛 에디터가 닫혀도
+    // 방에서 나가면 안 된다.
+    bool isOpeningWorkspace();
     // 방금 열린 에디터가 우리가 방 때문에 연 것인지. 한 번만 참을 돌려준다.
     bool consumeWorkspaceEntry();
 

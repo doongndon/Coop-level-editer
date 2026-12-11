@@ -499,10 +499,10 @@ namespace {
         g_snapshotSeen.clear();
         if (stale.empty()) return;
 
-        RemoteScope scope;
-        ensurePresent(editor);
-        for (auto const& uid : stale) applyRemove(editor, uid);
-        log::info("다시 받기: 방에 없는 것 {}개를 치웠습니다", stale.size());
+        // 바로 지우지 않고 "지우기"로 줄에 세운다. 방에서 받은 것들 뒤에서
+        // 차례대로 처리되고, 시험 플레이 중이면 끝날 때까지 기다린다.
+        for (auto const& uid : stale) g_incoming.emplace_back(uid, std::string());
+        log::info("다시 받기: 방에 없는 것 {}개를 치울 예정입니다", stale.size());
     }
 
     // 모아둔 것을 실제로 내보낸다.
@@ -600,10 +600,15 @@ namespace {
 
         for (std::size_t i = 0; i < count; ++i) {
             auto const& [uid, data] = g_incoming[i];
-            if (data.empty()) continue;
 
             // 이 묶음 뒤쪽에 같은 물건의 더 새 내용이 있으면 이건 건너뛴다.
             if (lastAt[uid] != i) continue;
+
+            // 내용이 빈 것은 "지우기"다. 줄을 서 있다가 차례가 왔다.
+            if (data.empty()) {
+                applyRemove(editor, uid);
+                continue;
+            }
 
             // 이미 아는 것은 고쳐야 할 수도 있으니 따로 처리한다.
             if (g_objectByUid.contains(uid)) {
@@ -711,6 +716,8 @@ namespace coop {
 
     void resetSync() {
         // 방이 바뀌었거나 에디터를 새로 열었다. 이전 대응표는 모두 의미가 없다.
+        // 방장인지도 방마다 새로 정해진다.
+        g_hosting = false;
         g_uidByLocalId.clear();
         g_objectByUid.clear();
         g_lastSaved.clear();
@@ -947,27 +954,34 @@ namespace coop {
 
         ensurePresent(editor);
 
-        // 방에서 받아둔 것을 먼저 조금 만든다. 다 만들기 전에는 내 것을
-        // 올리지 않는다. 아직 안 만든 것을 "새 오브젝트"로 착각해 방에
-        // 도로 올려버리면 오브젝트가 두 배가 된다.
-        if (!g_incoming.empty()) {
-            applyIncoming(editor);
-            return;
-        }
-
-        // 훅에서 담아둔 새 오브젝트를 게임 일이 끝난 지금 처리한다.
+        // 훅에서 담아둔 것(사람이 직접 놓거나 고친 것)을 게임 일이 끝난 지금 처리한다.
+        // 사람이 한 일이라 시험 플레이 중이어도 보낸다.
         if (!g_pending.empty()) {
             auto pending = std::move(g_pending);
             g_pending.clear();
             for (auto& held : pending) {
                 inspect(editor, held.data());
             }
+            flushOutgoing();
         }
 
-        // 테스트 플레이 중에는 아무것도 보내지 않는다. 그동안 게임이
-        // 오브젝트를 옮기고 떼어내기 때문에, 그걸 편집으로 오해하면
-        // 상대 레벨이 엉망이 된다.
+        // 테스트 플레이 중에는 레벨을 훑지도, 방에서 온 것을 반영하지도 않는다.
+        //
+        // 훑지 않는 이유: 게임이 트리거로 오브젝트를 옮기고 떼어내는 중이라,
+        // 그걸 편집으로 오해하면 상대 레벨이 엉망이 된다.
+        //
+        // 반영하지 않는 이유: 반영은 물체를 지웠다 다시 만드는 일이다. 플레이가
+        // 돌아가는 한복판에서 그러면, 게임이 붙들고 있던 물체가 사라져 튕길 수
+        // 있다. 받은 것은 줄에 세워뒀다가 플레이가 끝나면 한꺼번에 반영한다.
         if (isPlaytesting(editor)) return;
+
+        // 방에서 받아둔 것을 먼저 조금 만든다. 다 만들기 전에는 레벨을 훑지
+        // 않는다. 아직 안 만든 것을 "새 오브젝트"로 착각해 방에 도로
+        // 올려버리면 오브젝트가 두 배가 된다.
+        if (!g_incoming.empty()) {
+            applyIncoming(editor);
+            return;
+        }
 
         tickQuiet();
 
@@ -1166,7 +1180,7 @@ namespace coop {
         //
         // 동기화가 아직 안 켜진 에디터(방을 옮기는 중인 내 원래 레벨)에도
         // 반영하지 않는다. 그건 방의 레벨이 아니다.
-        auto direct = editor && g_active && g_incoming.empty();
+        auto direct = editor && g_active && g_incoming.empty() && !isPlaytesting(editor);
 
         if (type == "add" || type == "update") {
             auto data = msg["data"].asString().unwrapOr("");
@@ -1179,15 +1193,18 @@ namespace coop {
             applyState(editor, uid, data);
         }
         else if (type == "remove") {
-            // 아직 만들지 않은 것이면 줄에서 빼고, 이미 있는 것이면 지운다.
+            g_snapshotSeen.erase(uid);
+            if (direct) {
+                ensurePresent(editor);
+                applyRemove(editor, uid);
+                return;
+            }
+            // 줄에 서 있던 그 물건의 앞선 내용은 이제 필요 없다. 그리고 "지우기"를
+            // 줄 맨 뒤에 세운다. 이미 만들어진 물건이면 차례가 왔을 때 지운다.
             std::erase_if(g_incoming, [&uid](auto const& entry) {
                 return entry.first == uid;
             });
-            g_snapshotSeen.erase(uid);
-            if (editor && g_active) {
-                ensurePresent(editor);
-                applyRemove(editor, uid);
-            }
+            g_incoming.emplace_back(uid, std::string());
         }
     }
 

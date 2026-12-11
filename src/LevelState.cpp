@@ -381,7 +381,8 @@ namespace coop {
     // 에디터가 생겼으면 들고 있던 설정을 반영한다. 주기적으로 부른다.
     void flushPendingSettings() {
         if (!g_held.waiting) return;
-        if (!LevelEditorLayer::get()) return;
+        auto editor = LevelEditorLayer::get();
+        if (!editor || editor->m_playbackMode != PlaybackMode::Not) return;
 
         auto held = g_held;
         g_held = {};
@@ -392,8 +393,10 @@ namespace coop {
         std::string const& data, int songID, int audioTrack, std::string const& songList
     ) {
         auto editor = LevelEditorLayer::get();
-        if (!editor) {
-            // 아직 에디터가 없다. 버리지 말고 들고 있다가 생기면 반영한다.
+        // 아직 에디터가 없거나 시험 플레이 중이다. 버리지 말고 들고 있다가 반영한다.
+        // 플레이 도중에 배경과 바닥을 다시 만들면 화면이 튀고, 게임이 쥐고 있던
+        // 것을 갈아치우게 된다.
+        if (!editor || editor->m_playbackMode != PlaybackMode::Not) {
             g_held = { true, data, songID, audioTrack, songList };
             return;
         }

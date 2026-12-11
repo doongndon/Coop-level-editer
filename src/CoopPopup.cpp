@@ -512,7 +512,9 @@ bool CoopLoadingPopup::init() {
 
 void CoopLoadingPopup::tick(float) {
     auto left = coop::pendingCount();
-    if (left <= 0) {
+    // 받는 도중에 연결이 끊기면 줄이 줄지 않는다. 닫는 단추가 없는 창이라
+    // 그대로 두면 갇힌다. 방 밖이 되면 일단 닫는다. 다시 붙으면 또 뜬다.
+    if (left <= 0 || !coop::inRoom()) {
         this->onClose(nullptr);
         return;
     }
@@ -537,6 +539,12 @@ void CoopLoadingPopup::refresh() {
         return;
     }
     if (showing && showing->getParent()) return;
+
+    // 상대가 조금 고친 것까지 창을 띄워 막으면 편집이 자꾸 끊긴다. 레벨을
+    // 통째로 받을 때처럼 많이 밀려 있을 때만 띄운다. 시험 플레이 중에는
+    // 받은 것을 쌓아만 두므로 띄우지 않는다.
+    if (coop::pendingCount() < 50 || !coop::inRoom()) return;
+    if (auto editor = LevelEditorLayer::get(); !editor || editor->m_playbackMode != PlaybackMode::Not) return;
 
     if (auto popup = CoopLoadingPopup::create()) {
         popup->show();

@@ -113,6 +113,10 @@ namespace {
 
 namespace coop {
 
+    bool isOpeningWorkspace() {
+        return g_opening || g_pendingOpen.data() != nullptr;
+    }
+
     bool inWorkspace() {
         auto editor = LevelEditorLayer::get();
         return editor && editor->m_level && g_workspace.data() == editor->m_level;
